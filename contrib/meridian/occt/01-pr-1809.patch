@@ -1,0 +1,171 @@
+From c9361e7a049583e1a94a8430ec893a086e0eb9ab Mon Sep 17 00:00:00 2001
+From: Eldar158 <eldar158@gmail.com>
+Date: Wed, 25 Nov 2026 19:11:06 +0200
+Subject: [PATCH 1/2] Modeling Algorithms - Reorder tangency checks for fillets
+ and chamfers
+
+
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d.cxx
+index 61a0a6105ffe96652f584934850f8fb3e4b83f40..fbb0c48e4ccf8520798488e00f98ab983493aaa8 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d.cxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d.cxx
+@@ -332,24 +332,11 @@ bool ChFi3d::IsTangentFaces(const TopoDS_Edge&  theEdge,
+     return false;
+   }
+ 
+-  const int aNbSamples1 = surfaceSampleCount(theFace1);
+-  const int aNbSamples2 = theFace1.IsSame(theFace2) ? aNbSamples1 : surfaceSampleCount(theFace2);
+-  const int aNbSamples  = std::max(aNbSamples1, aNbSamples2);
+-
+-  const double aDelta     = (aLast - aFirst) / (aNbSamples - 1);
+-  double       aPar       = aFirst;
+-  int          aNbNotDone = 0;
+-
+-  for (int aSample = 1; aSample <= aNbSamples; ++aSample, aPar += aDelta)
+-  {
+-    if (aSample == aNbSamples)
+-    {
+-      aPar = aLast;
+-    }
+-
++  int aNbNotDone = 0;
++  const auto isSampleAccepted = [&](const double theParameter) {
+     LocalAnalysis_SurfaceContinuity aCont(aCurves.Curve1,
+                                           aCurves.Curve2,
+-                                          aPar,
++                                          theParameter,
+                                           aSurf1,
+                                           aSurf2,
+                                           theOrder,
+@@ -360,16 +347,31 @@ bool ChFi3d::IsTangentFaces(const TopoDS_Edge&  theEdge,
+                                           0.1);
+     if (!aCont.IsDone())
+     {
+-      if (theOrder == GeomAbs_C2 && aCont.StatusError() == LocalAnalysis_NullSecondDerivative)
++      if (theOrder != GeomAbs_C2 || aCont.StatusError() != LocalAnalysis_NullSecondDerivative)
+       {
+-        continue;
++        ++aNbNotDone;
+       }
+-
+-      aNbNotDone++;
+-      continue;
++      return true;
+     }
++    return theOrder == GeomAbs_G1 ? aCont.IsG1() : aCont.IsG2();
++  };
++
++  // The first sample does not depend on the sample count. Reject sharp edges before
++  // constructing the topology tools, which scan the boundaries of both faces.
++  if (!isSampleAccepted(aFirst))
++  {
++    return false;
++  }
+ 
+-    if (!(theOrder == GeomAbs_G1 ? aCont.IsG1() : aCont.IsG2()))
++  const int aNbSamples1 = surfaceSampleCount(theFace1);
++  const int aNbSamples2 = theFace1.IsSame(theFace2) ? aNbSamples1 : surfaceSampleCount(theFace2);
++  const int aNbSamples  = std::max(aNbSamples1, aNbSamples2);
++
++  const double aDelta = (aLast - aFirst) / (aNbSamples - 1);
++  double       aPar   = aFirst + aDelta;
++  for (int aSample = 2; aSample <= aNbSamples; ++aSample, aPar += aDelta)
++  {
++    if (!isSampleAccepted(aSample == aNbSamples ? aLast : aPar))
+     {
+       return false;
+     }
+diff --git a/src/ModelingAlgorithms/TKFillet/GTests/BRepFilletAPI_MakeFillet_Test.cxx b/src/ModelingAlgorithms/TKFillet/GTests/BRepFilletAPI_MakeFillet_Test.cxx
+index 40c2ce286dd4527cd04096dca21666035f7ef9d0..d0d7e51bafb92e68a84d91233088a5b3da839bd5 100644
+--- a/src/ModelingAlgorithms/TKFillet/GTests/BRepFilletAPI_MakeFillet_Test.cxx
++++ b/src/ModelingAlgorithms/TKFillet/GTests/BRepFilletAPI_MakeFillet_Test.cxx
+@@ -25,6 +25,7 @@
+ #include <BRepCheck_Analyzer.hxx>
+ #include <BRepFilletAPI_MakeFillet.hxx>
+ #include <BRepGProp.hxx>
++#include <ChFi3d.hxx>
+ #include <ChFi3d_FilletShape.hxx>
+ #include <ChFiDS_ErrorStatus.hxx>
+ #include <BRepPrimAPI_MakeBox.hxx>
+@@ -40,11 +41,16 @@
+ #include <TopExp.hxx>
+ #include <TopTools_ShapeMapHasher.hxx>
+ #include <gp_Ax1.hxx>
++#include <Geom2d_Line.hxx>
++#include <Geom_BezierSurface.hxx>
++#include <Geom_Plane.hxx>
+ #include <GeomAbs_Shape.hxx>
+ #include <GC_MakeArcOfCircle.hxx>
+ #include <GC_MakeSegment.hxx>
+ #include <GProp_GProps.hxx>
++#include <gp.hxx>
+ #include <NCollection_Array1.hxx>
++#include <NCollection_Array2.hxx>
+ #include <NCollection_List.hxx>
+ #include <NCollection_Sequence.hxx>
+ #include <ShapeFix_Shape.hxx>
+@@ -60,6 +66,7 @@
+ #include <gp_Ax2.hxx>
+ #include <gp_Circ.hxx>
+ #include <gp_Dir.hxx>
++#include <gp_Dir2d.hxx>
+ #include <gp_Pnt.hxx>
+ #include <gp_Pnt2d.hxx>
+ #include <gp_Trsf.hxx>
+@@ -409,6 +416,36 @@ TEST(BRepFilletAPI_MakeFilletTest, Issue1177_FilletAllEdgesFlatBox_SucceedsWitho
+     << "Fillet construction must not hide inconsistent edge parameterization with tolerance";
+ }
+ 
++TEST(ChFi3dTest, TangencyAtBothEndsDoesNotHideInteriorDiscontinuity)
++{
++  const occ::handle<Geom_Plane> aPlane = new Geom_Plane(gp::XOY());
++  const TopoDS_Face aPlaneFace = BRepBuilderAPI_MakeFace(aPlane, 0.0, 1.0, 0.0, 1.0, 1.0e-7);
++  const TopoDS_Edge anEdge = BRepBuilderAPI_MakeEdge(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(1.0, 0.0, 0.0));
++  const occ::handle<Geom2d_Line> aPCurve = new Geom2d_Line(gp_Pnt2d(0.0, 0.0), gp_Dir2d(1.0, 0.0));
++  BRep_Builder                   aBuilder;
++  aBuilder.UpdateEdge(anEdge, aPCurve, aPlaneFace, 1.0e-7);
++  aBuilder.Range(anEdge, aPlaneFace, 0.0, 1.0);
++
++  for (double aHeight : {0.0, 1.0})
++  {
++    NCollection_Array2<gp_Pnt> aPoles(1, 3, 1, 2);
++    for (int aRow = 1; aRow <= 3; ++aRow)
++    {
++      const double aX = (aRow - 1) * 0.5;
++      aPoles.SetValue(aRow, 1, gp_Pnt(aX, 0.0, 0.0));
++      aPoles.SetValue(aRow, 2, gp_Pnt(aX, 1.0, aRow == 2 ? aHeight : 0.0));
++    }
++    // Along v = 0 this surface meets the plane tangentially at u = 0 and 1.
++    // A raised middle pole makes the surfaces meet at an angle in between.
++    const occ::handle<Geom_BezierSurface> aSurface = new Geom_BezierSurface(aPoles);
++    const TopoDS_Face                     aFace    = BRepBuilderAPI_MakeFace(aSurface, 1.0e-7);
++    aBuilder.UpdateEdge(anEdge, aPCurve, aFace, 1.0e-7);
++    aBuilder.Range(anEdge, aFace, 0.0, 1.0);
++    ASSERT_EQ(BRep_Tool::Continuity(anEdge, aPlaneFace, aFace), GeomAbs_C0);
++    EXPECT_EQ(ChFi3d::IsTangentFaces(anEdge, aPlaneFace, aFace), aHeight == 0.0);
++  }
++}
++
+ TEST(BRepFilletAPI_MakeFilletTest, FilletOneEdge)
+ {
+   BRepPrimAPI_MakeBox aBoxMaker(20.0, 20.0, 20.0);
+
+From 6f91b570d88b2429fb73296cc133d35bac4c23bd Mon Sep 17 00:00:00 2001
+From: Eldar158 <eldar158@gmail.com>
+Date: Thu, 26 Nov 2026 00:06:25 +0200
+Subject: [PATCH 2/2] Modeling Algorithms - Align tangency sample declarations
+
+
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d.cxx
+index fbb0c48e4ccf8520798488e00f98ab983493aaa8..3507a98727d7a7672b8a1d93f12c1bccac2ecc75 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d.cxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d.cxx
+@@ -332,7 +332,7 @@ bool ChFi3d::IsTangentFaces(const TopoDS_Edge&  theEdge,
+     return false;
+   }
+ 
+-  int aNbNotDone = 0;
++  int        aNbNotDone       = 0;
+   const auto isSampleAccepted = [&](const double theParameter) {
+     LocalAnalysis_SurfaceContinuity aCont(aCurves.Curve1,
+                                           aCurves.Curve2,
