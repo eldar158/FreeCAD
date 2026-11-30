@@ -2885,10 +2885,8 @@ void CmdPartDesignBoolean::activated(int iMsg)
          )) {
         const auto& subname = selection.getSubName();
         const auto pick = PartDesignGui::getBooleanSelection(selection.getObject(), subname.c_str());
-        if (
-            auto tool = PartDesignGui::getBooleanTool(pick, pcActiveBody);
-            std::ranges::find(tools, tool) == tools.end() && PartDesignGui::isSolidBooleanTool(tool)
-        ) {
+        if (auto tool = PartDesignGui::getBooleanTool(pick, pcActiveBody);
+            std::ranges::find(tools, tool) == tools.end() && PartDesignGui::isSolidBooleanTool(tool)) {
             tools.push_back(std::move(tool));
         }
     }
