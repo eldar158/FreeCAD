@@ -47,6 +47,7 @@
 #include <Gui/Selection/Selection.h>
 #include <Gui/Selection/SelectionObject.h>
 #include <Mod/Sketcher/App/SketchObject.h>
+#include <Mod/Part/Gui/BooleanToolSelection.h>
 #include <Mod/PartDesign/App/Body.h>
 #include <Mod/PartDesign/App/FeatureBoolean.h>
 #include <Mod/PartDesign/App/FeatureGroove.h>
@@ -2877,18 +2878,18 @@ void CmdPartDesignBoolean::activated(int iMsg)
         return;
     }
 
-    std::vector<App::DocumentObject*> tools;
+    std::vector<App::SubObjectT> tools;
     for (const auto& selection : getSelection().getSelectionT(
              pcActiveBody->getDocument()->getName(),
              Gui::ResolveMode::NoResolve
          )) {
         const auto& subname = selection.getSubName();
-        auto* object = PartDesignGui::getBooleanSelectionObject(selection.getObject(), subname.c_str());
+        const auto pick = PartDesignGui::getBooleanSelection(selection.getObject(), subname.c_str());
         if (
-            auto* tool = PartDesignGui::getBooleanTool(object, pcActiveBody);
+            auto tool = PartDesignGui::getBooleanTool(pick, pcActiveBody);
             std::ranges::find(tools, tool) == tools.end() && PartDesignGui::isSolidBooleanTool(tool)
         ) {
-            tools.push_back(tool);
+            tools.push_back(std::move(tool));
         }
     }
 
@@ -2900,7 +2901,9 @@ void CmdPartDesignBoolean::activated(int iMsg)
         abortCommand();
         return;
     }
-    if (!feature->testIfLinkDAGCompatible(tools)) {
+    if (std::ranges::any_of(tools, [feature](const App::SubObjectT& tool) {
+            return !feature->testIfLinkDAGCompatible(tool.getObject());
+        })) {
         abortCommand();
         QMessageBox::warning(
             Gui::getMainWindow(),
@@ -2910,8 +2913,12 @@ void CmdPartDesignBoolean::activated(int iMsg)
         return;
     }
     if (!tools.empty()) {
-        FCMD_OBJ_CMD(feature, "addObjects(" << PartDesignGui::buildLinkListPythonStr(tools) << ")");
-        for (auto* tool : tools) {
+        std::vector<App::DocumentObject*> operands;
+        for (const auto& tool : tools) {
+            operands.push_back(PartGui::makeBooleanOperand(tool));
+        }
+        FCMD_OBJ_CMD(feature, "addObjects(" << PartDesignGui::buildLinkListPythonStr(operands) << ")");
+        for (auto* tool : operands) {
             FCMD_OBJ_HIDE(tool);
         }
     }
