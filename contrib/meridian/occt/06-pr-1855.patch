@@ -1,0 +1,119 @@
+From 432d343dec0938f46a7c309cc376fedca32c7eff Mon Sep 17 00:00:00 2001
+From: Eldar158 <eldar158@gmail.com>
+Date: Sat, 5 Dec 2026 01:36:34 +0200
+Subject: [PATCH 1/2] Modeling - Join chamfers with staggered corner ends
+
+
+diff --git a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_C2.cxx b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_C2.cxx
+index 82bd3ac333c1c396fa16eabfeb1e919ce80193d7..6d8f687c1341500d7483578c6094b2bc9d19d55d 100644
+--- a/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_C2.cxx
++++ b/src/ModelingAlgorithms/TKFillet/ChFi3d/ChFi3d_Builder_C2.cxx
+@@ -254,6 +254,14 @@ bool ChFi3d_Builder::PerformTwoCornerbyInter(const int Index)
+ 
+   if (!CP1.IsOnArc() || !CP2.IsOnArc())
+   {
++    // A bevel endpoint can lie past the end of the pivot edge.
++    if (Corner1 != Corner2 && (CP1.IsOnArc() || CP2.IsOnArc())
++        && Corner1->Spine()->IsKind(STANDARD_TYPE(ChFiDS_ChamfSpine)))
++    {
++      done = true;
++      PerformMoreThreeCorner(Index, 2);
++      return done;
++    }
+ #ifdef OCCT_DEBUG
+     std::cout << "fail 1 of 2 fillets are not on arc" << std::endl;
+ #endif
+
+From afffa8cf78b4e5ab5424a59d9b5885cc67a91ca6 Mon Sep 17 00:00:00 2001
+From: Eldar158 <eldar158@gmail.com>
+Date: Sat, 5 Dec 2026 01:46:36 +0200
+Subject: [PATCH 2/2] Modeling - Test two-edge chamfers with staggered ends
+
+
+diff --git a/src/ModelingAlgorithms/TKFillet/GTests/BRepFilletAPI_MakeChamfer_Test.cxx b/src/ModelingAlgorithms/TKFillet/GTests/BRepFilletAPI_MakeChamfer_Test.cxx
+index 5a731b26ded35b5bfb86641fd8a1f0e25514a45f..7092fe40a55dc0a34a061d7952936649b87577e5 100644
+--- a/src/ModelingAlgorithms/TKFillet/GTests/BRepFilletAPI_MakeChamfer_Test.cxx
++++ b/src/ModelingAlgorithms/TKFillet/GTests/BRepFilletAPI_MakeChamfer_Test.cxx
+@@ -31,6 +31,7 @@
+ #include <gp_Dir.hxx>
+ #include <gp_Vec2d.hxx>
+ #include <BRepPrimAPI_MakeCone.hxx>
++#include <BRepBuilderAPI_MakePolygon.hxx>
+ #include <BRepAlgoAPI_Fuse.hxx>
+ #include <BRepAdaptor_Curve.hxx>
+ #include <BRepAdaptor_Surface.hxx>
+@@ -946,3 +947,74 @@ TEST(BRepFilletAPI_MakeChamferTest, ChamferCircularEdgeOnShiftedCone)
+   EXPECT_FALSE(aCheck.HasErrors());
+   EXPECT_FALSE(aCheck.HasFaulty());
+ }
++
++TEST(BRepFilletAPI_MakeChamferTest, TwoChamfersWithStaggeredCornerEnds)
++{
++  BRepBuilderAPI_MakePolygon aProfile;
++  for (const gp_Pnt& aPoint : {gp_Pnt(-16.8, -12, -6),
++                               gp_Pnt(-16.8, 8, -6),
++                               gp_Pnt(-16.8, 8, 0),
++                               gp_Pnt(-16.8, 0, 0),
++                               gp_Pnt(-16.8, 0, 20),
++                               gp_Pnt(-16.8, -12, 20)})
++  {
++    aProfile.Add(aPoint);
++  }
++  aProfile.Close();
++  const TopoDS_Shape aBracket =
++    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aProfile.Wire()), gp_Vec(33.6, 0, 0)).Shape();
++
++  BRepFilletAPI_MakeFillet aFillet(aBracket);
++  for (TopExp_Explorer anIt(aBracket, TopAbs_EDGE); anIt.More(); anIt.Next())
++  {
++    const auto&             anEdge = TopoDS::Edge(anIt.Current());
++    const BRepAdaptor_Curve aCurve(anEdge);
++    const gp_Pnt aMid = aCurve.Value((aCurve.FirstParameter() + aCurve.LastParameter()) / 2);
++    if (std::abs(aMid.Y() + 12) < Precision::Confusion()
++        && std::abs(aMid.Z() - 7) < Precision::Confusion())
++    {
++      aFillet.Add(2.0, anEdge);
++    }
++  }
++  ASSERT_EQ(aFillet.NbContours(), 2);
++  aFillet.Build();
++  ASSERT_TRUE(aFillet.IsDone());
++
++  const TopoDS_Shape& aShape = aFillet.Shape();
++  TopoDS_Edge         anInside, anOutside;
++  for (TopExp_Explorer anIt(aShape, TopAbs_EDGE); anIt.More(); anIt.Next())
++  {
++    const auto&             anEdge = TopoDS::Edge(anIt.Current());
++    const BRepAdaptor_Curve aCurve(anEdge);
++    const gp_Pnt aMid = aCurve.Value((aCurve.FirstParameter() + aCurve.LastParameter()) / 2);
++    if (aMid.IsEqual(gp_Pnt(0, 0, 0), Precision::Confusion()))
++    {
++      anInside = anEdge;
++    }
++    else if (aMid.IsEqual(gp_Pnt(-16.8, 4, 0), Precision::Confusion()))
++    {
++      anOutside = anEdge;
++    }
++  }
++  ASSERT_FALSE(anInside.IsNull());
++  ASSERT_FALSE(anOutside.IsNull());
++  ASSERT_TRUE(BRepCheck_Analyzer(aShape).IsValid());
++
++  BRepFilletAPI_MakeChamfer aChamfer(aShape);
++  aChamfer.Add(0.4, anOutside);
++  aChamfer.Add(0.4, anInside);
++  aChamfer.Build();
++  ASSERT_TRUE(aChamfer.IsDone());
++  const TopoDS_Shape&                                           aResult = aChamfer.Shape();
++  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aSolids;
++  TopExp::MapShapes(aResult, TopAbs_SOLID, aSolids);
++  EXPECT_EQ(aSolids.Extent(), 1);
++  EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid());
++  BOPAlgo_ArgumentAnalyzer aCheck;
++  aCheck.SetShape1(aResult);
++  aCheck.SelfInterMode()      = true;
++  aCheck.CurveOnSurfaceMode() = true;
++  aCheck.Perform();
++  EXPECT_FALSE(aCheck.HasErrors());
++  EXPECT_FALSE(aCheck.HasFaulty());
++}
