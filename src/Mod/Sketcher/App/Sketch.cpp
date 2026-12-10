@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-// SPDX-FileCopyrightText: 2010 JÃƒÂ¼rgen Riegel
+// SPDX-FileCopyrightText: 2010 Jürgen Riegel
 // SPDX-FileNotice: Part of the FreeCAD project.
 
 /******************************************************************************
