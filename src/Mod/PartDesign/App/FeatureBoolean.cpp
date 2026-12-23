@@ -325,26 +325,43 @@ App::DocumentObjectExecReturn* Boolean::execute()
 void Boolean::updatePreviewShape()
 {
     if (strcmp(Type.getValueAsString(), "Cut") == 0) {
-        TopoShape base;
-        if (UseLegacyBodyPlacement.getValue()) {
-            base = getBaseTopoShape(true);
-            base.move(getLocation().Inverted());
+        const auto* baseFeature = getBaseObject(true);
+        const auto& tools = Group.getValues();
+        if (!baseFeature || tools.empty()) {
+            PreviewShape.setValue(TopoDS_Shape());
+            return;
         }
-        else {
-            base = getBooleanTopoShape(BaseFeature.getValue());
-        }
-        TopoShape result = Shape.getShape();
 
         try {
-            PreviewShape.setValue(base.makeElementCut(result.getShape()));
+            // Intersect with the cutters directly. Subtracting the finished part from the
+            // base forces the kernel to intersect all their unchanged, coincident faces.
+            std::vector<TopoShape> shapes;
+            shapes.reserve(tools.size() + 1);
+            shapes.push_back(
+                UseLegacyBodyPlacement.getValue() ? baseFeature->Shape.getShape()
+                                                  : getBooleanTopoShape(baseFeature)
+            );
+            for (auto* tool : tools) {
+                shapes.push_back(getBooleanTopoShape(tool));
+            }
+
+            TopoShape removed;
+            removed.makeElementBoolean(
+                Part::OpCodes::Common,
+                shapes,
+                nullptr,
+                FuzzyTolerance.getValue(),
+                Part::ElementMapPolicy::Drop
+            );
+            PreviewShape.setValue(removed.getShape());
         }
         catch (Standard_Failure& e) {
             FC_ERR("Boolean preview failed: " << e.GetMessageString());
-            PreviewShape.setValue(base);
+            PreviewShape.setValue(TopoDS_Shape());
         }
         catch (Base::Exception& e) {
             FC_ERR("Boolean preview failed: " << e.what());
-            PreviewShape.setValue(base);
+            PreviewShape.setValue(TopoDS_Shape());
         }
         return;
     }

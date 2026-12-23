@@ -60,6 +60,8 @@ class TestBoolean(unittest.TestCase):
         self.BooleanFuse.Type = 0
         self.Doc.recompute()
         self.assertAlmostEqual(self.BooleanFuse.Shape.Volume, 1500)
+        self.BooleanFuse.updatePreview()
+        self.assertAlmostEqual(self.BooleanFuse.PreviewShape.Volume, 1000)
 
     def testBooleanCutCase(self):
         self.Body = self.Doc.addObject("PartDesign::Body", "Body")
@@ -89,6 +91,40 @@ class TestBoolean(unittest.TestCase):
         self.Doc.recompute()
         self.assertAlmostEqual(self.BooleanCut.Shape.Volume, 500)
 
+    def testBooleanCutPreviewUsesCurrentTools(self):
+        body = self.Doc.addObject("PartDesign::Body", "Body")
+        base = body.newObject("PartDesign::AdditiveBox", "Base")
+        base.Length = base.Width = base.Height = 10
+        tools = []
+        for x in (7, 5):
+            tool = self.Doc.addObject("Part::Box", "Tool")
+            tool.Length = 4
+            tool.Width = tool.Height = 10
+            tool.Placement.Base = App.Vector(x, 0, 0)
+            tools.append(tool)
+        self.Doc.recompute()
+
+        cut = body.newObject("PartDesign::Boolean", "Cut")
+        cut.Type = "Cut"
+        cut.setObjects([tools[0]])
+        self.Doc.recompute()
+        cut.updatePreview()
+        self.assertAlmostEqual(cut.PreviewShape.Volume, 300)
+
+        # The task panel can request a preview before the new result has been computed.
+        cut.setObjects(tools)
+        cut.updatePreview()
+        self.assertTrue(cut.PreviewShape.isValid())
+        self.assertAlmostEqual(cut.PreviewShape.Volume, 500)
+        self.assertAlmostEqual(cut.PreviewShape.BoundBox.XMin, 5)
+        self.assertAlmostEqual(cut.PreviewShape.BoundBox.XMax, 10)
+        self.Doc.recompute()
+        self.assertAlmostEqual(cut.Shape.Volume, 500)
+
+        cut.setObjects([])
+        cut.updatePreview()
+        self.assertTrue(cut.PreviewShape.isNull())
+
     def testBooleanCommonCase(self):
         self.Body = self.Doc.addObject("PartDesign::Body", "Body")
         self.Box = self.Doc.addObject("PartDesign::AdditiveBox", "Box")
@@ -116,6 +152,8 @@ class TestBoolean(unittest.TestCase):
         self.BooleanCommon.Type = 2
         self.Doc.recompute()
         self.assertAlmostEqual(self.BooleanCommon.Shape.Volume, 500)
+        self.BooleanCommon.updatePreview()
+        self.assertAlmostEqual(self.BooleanCommon.PreviewShape.Volume, 500)
 
     def testBooleanCutUsesActiveBodyPlacement(self):
         self.Body = self.Doc.addObject("PartDesign::Body", "ToolBody")
@@ -145,6 +183,11 @@ class TestBoolean(unittest.TestCase):
         self.assertAlmostEqual(self.BooleanCut.Shape.Volume, 500)
         self.assertAlmostEqual(self.BooleanCut.Shape.BoundBox.XMin, 0)
         self.assertAlmostEqual(self.BooleanCut.Shape.BoundBox.XMax, 5)
+
+        self.BooleanCut.updatePreview()
+        self.assertAlmostEqual(self.BooleanCut.PreviewShape.Volume, 500)
+        self.assertAlmostEqual(self.BooleanCut.PreviewShape.BoundBox.XMin, 5)
+        self.assertAlmostEqual(self.BooleanCut.PreviewShape.BoundBox.XMax, 10)
 
     def testBooleanCutUsesActiveBodyGlobalPlacement(self):
         container = self.Doc.addObject("App::Part", "Part")
